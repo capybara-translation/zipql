@@ -19,10 +19,11 @@ struct ZipArchive {
     let totalCompressedSize: UInt64
 }
 
-enum ZipParserError: Error, LocalizedError {
+enum ZipParserError: Error, LocalizedError, Equatable {
     case fileTooSmall
     case eocdNotFound
     case truncatedCentralDirectory
+    case centralDirectoryTooLarge
     case readFailed(String)
 
     var errorDescription: String? {
@@ -30,6 +31,7 @@ enum ZipParserError: Error, LocalizedError {
         case .fileTooSmall: return "File is too small to be a ZIP archive"
         case .eocdNotFound: return "End-of-central-directory record not found"
         case .truncatedCentralDirectory: return "Central directory is truncated"
+        case .centralDirectoryTooLarge: return "Central directory exceeds size limit"
         case .readFailed(let msg): return "Read failed: \(msg)"
         }
     }
@@ -44,6 +46,13 @@ final class ZipParser {
     private static let centralDirSignature: UInt32 = 0x02014b50
 
     private static let maxEocdSearch: Int = 65557  // 22 + 65535
+    private static let maxCentralDirectorySize: UInt64 = 50 * 1024 * 1024  // 50 MB
+
+    private static let cp437Encoding: String.Encoding = {
+        let cfEnc = CFStringEncoding(CFStringEncodings.dosLatinUS.rawValue)
+        let nsEnc = CFStringConvertEncodingToNSStringEncoding(cfEnc)
+        return String.Encoding(rawValue: nsEnc)
+    }()
 
     func parse(contentsOf url: URL) throws -> ZipArchive {
         let handle: FileHandle
@@ -68,6 +77,7 @@ final class ZipParser {
         let searchStart = fileSize - UInt64(searchLength)
         try handle.seek(toOffset: searchStart)
         let tail = handle.readData(ofLength: searchLength)
+        guard tail.count >= 22 else { throw ZipParserError.eocdNotFound }
 
         guard let eocdRelative = findEOCD(in: tail) else {
             throw ZipParserError.eocdNotFound
@@ -112,6 +122,9 @@ final class ZipParser {
         }
 
         // 3. Read central directory
+        guard cdSize <= Self.maxCentralDirectorySize else {
+            throw ZipParserError.centralDirectoryTooLarge
+        }
         try handle.seek(toOffset: cdOffset)
         let cdData = handle.readData(ofLength: Int(cdSize))
         guard UInt64(cdData.count) == cdSize else {
@@ -150,8 +163,8 @@ final class ZipParser {
             if utf8Flag {
                 name = String(data: nameData, encoding: .utf8) ?? ""
             } else {
-                // CP437 fallback approximated via ISO Latin-1 (good enough for ASCII-only names)
                 name = String(data: nameData, encoding: .utf8)
+                    ?? String(data: nameData, encoding: Self.cp437Encoding)
                     ?? String(data: nameData, encoding: .isoLatin1)
                     ?? ""
             }

@@ -3,6 +3,8 @@ import XCTest
 final class ZipParserTests: XCTestCase {
 
     private func makeZip(_ files: [(name: String, content: String)]) throws -> URL {
+        let zipPath = "/usr/bin/zip"
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: zipPath), "/usr/bin/zip not available")
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -16,7 +18,7 @@ final class ZipParserTests: XCTestCase {
 
         let zipURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).zip")
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        proc.executableURL = URL(fileURLWithPath: zipPath)
         proc.currentDirectoryURL = dir
         proc.arguments = ["-r", "-q", zipURL.path, "."]
         try proc.run()
@@ -104,5 +106,100 @@ final class ZipParserTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
 
         XCTAssertThrowsError(try ZipParser().parse(contentsOf: url))
+    }
+
+    func testEmptyZip() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipPath = "/usr/bin/zip"
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: zipPath), "/usr/bin/zip not available")
+
+        let zipURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).zip")
+        defer { try? FileManager.default.removeItem(at: zipURL) }
+
+        // Create an empty zip by zipping an empty directory's contents with no matches
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: zipPath)
+        proc.currentDirectoryURL = dir
+        proc.arguments = ["-q", zipURL.path, "--no-dir-entries", "-r", "."]
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
+        proc.waitUntilExit()
+
+        // /usr/bin/zip exits 12 ("nothing to do") for empty dirs; build minimal empty zip manually
+        // EOCD record only: signature + 18 zero bytes
+        var eocd = Data([0x50, 0x4B, 0x05, 0x06])
+        eocd.append(Data(repeating: 0, count: 18))
+        try eocd.write(to: zipURL)
+
+        let archive = try ZipParser().parse(contentsOf: zipURL)
+        XCTAssertEqual(archive.entries.count, 0)
+        XCTAssertEqual(archive.totalUncompressedSize, 0)
+        XCTAssertEqual(archive.totalCompressedSize, 0)
+        XCTAssertFalse(archive.isZip64)
+    }
+
+    func testTruncatedCentralDirectory() throws {
+        // Build a ZIP where EOCD claims a CD of 100 bytes but the file is too short
+        var data = Data()
+        // Fake central directory (only 10 bytes instead of claimed 100)
+        data.append(Data(repeating: 0xAA, count: 10))
+        // EOCD
+        data.append(contentsOf: [0x50, 0x4B, 0x05, 0x06])  // signature
+        data.append(contentsOf: [0x00, 0x00])                // disk number
+        data.append(contentsOf: [0x00, 0x00])                // disk with CD
+        data.append(contentsOf: [0x01, 0x00])                // entries on disk
+        data.append(contentsOf: [0x01, 0x00])                // total entries
+        data.append(contentsOf: [0x64, 0x00, 0x00, 0x00])   // CD size = 100
+        data.append(contentsOf: [0x00, 0x00, 0x00, 0x00])   // CD offset = 0
+        data.append(contentsOf: [0x00, 0x00])                // comment length
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).zip")
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        XCTAssertThrowsError(try ZipParser().parse(contentsOf: url)) { error in
+            XCTAssertEqual((error as? ZipParserError), .truncatedCentralDirectory)
+        }
+    }
+
+    func testFileNotFound() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("nonexistent-\(UUID().uuidString).zip")
+        XCTAssertThrowsError(try ZipParser().parse(contentsOf: url)) { error in
+            guard case ZipParserError.readFailed = error else {
+                XCTFail("Expected readFailed, got \(error)")
+                return
+            }
+        }
+    }
+
+    func testZipComment() throws {
+        let zipPath = "/usr/bin/zip"
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: zipPath), "/usr/bin/zip not available")
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try "test".write(to: dir.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+
+        let zipURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).zip")
+        defer { try? FileManager.default.removeItem(at: zipURL) }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: zipPath)
+        proc.currentDirectoryURL = dir
+        proc.arguments = ["-q", "-z", zipURL.path, "a.txt"]
+        let pipe = Pipe()
+        pipe.fileHandleForWriting.write("Hello comment\n.\n".data(using: .utf8)!)
+        pipe.fileHandleForWriting.closeFile()
+        proc.standardInput = pipe
+        try proc.run()
+        proc.waitUntilExit()
+        XCTAssertEqual(proc.terminationStatus, 0)
+
+        let archive = try ZipParser().parse(contentsOf: zipURL)
+        XCTAssertTrue(archive.comment.contains("Hello comment"))
     }
 }

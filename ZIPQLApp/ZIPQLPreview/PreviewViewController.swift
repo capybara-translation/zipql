@@ -125,8 +125,8 @@ class PreviewViewController: NSViewController, QLPreviewingController {
 
     private func summaryText() -> String {
         guard let a = archive else { return "" }
-        let total = Self.byteFormatter.string(fromByteCount: Int64(a.totalUncompressedSize))
-        let compressed = Self.byteFormatter.string(fromByteCount: Int64(a.totalCompressedSize))
+        let total = Self.byteFormatter.string(fromByteCount: Int64(clamping:a.totalUncompressedSize))
+        let compressed = Self.byteFormatter.string(fromByteCount: Int64(clamping:a.totalCompressedSize))
         let fileEntries = a.entries.filter { !$0.isDirectory }.count
         let dirEntries = a.entries.count - fileEntries
         var parts = ["\(fileEntries) files", "\(dirEntries) folders", "\(total) uncompressed", "\(compressed) compressed"]
@@ -187,12 +187,12 @@ extension PreviewViewController: NSTableViewDataSource, NSTableViewDelegate {
                 cell.stringValue = "🔒 " + entry.name
             }
         case "size":
-            cell.stringValue = entry.isDirectory ? "—" : Self.byteFormatter.string(fromByteCount: Int64(entry.uncompressedSize))
+            cell.stringValue = entry.isDirectory ? "—" : Self.byteFormatter.string(fromByteCount: Int64(clamping:entry.uncompressedSize))
             cell.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
             cell.alignment = .right
             cell.textColor = .labelColor
         case "comp":
-            cell.stringValue = entry.isDirectory ? "—" : Self.byteFormatter.string(fromByteCount: Int64(entry.compressedSize))
+            cell.stringValue = entry.isDirectory ? "—" : Self.byteFormatter.string(fromByteCount: Int64(clamping:entry.compressedSize))
             cell.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
             cell.alignment = .right
             cell.textColor = .secondaryLabelColor
