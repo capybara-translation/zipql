@@ -17,8 +17,8 @@ Displays the archive's entry list in a table: file name, uncompressed size, comp
 
 ## Installation
 
-1. Download `ZIPQLApp.app` from [Releases](../../releases)
-2. Copy `ZIPQLApp.app` to `/Applications`
+1. Download `ZIPQLApp.zip` from [Releases](../../releases)
+2. Extract the ZIP and copy `ZIPQLApp.app` to `/Applications`
 3. Remove the quarantine attribute (required because the app is unsigned):
    ```bash
    xattr -cr /Applications/ZIPQLApp.app
